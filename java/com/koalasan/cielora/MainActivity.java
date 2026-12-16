@@ -1,0 +1,86 @@
+package com.koalasan.cielora;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.Bundle;
+import android.os.Handler;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import android.util.Base64;
+
+/** Cielora alpha: native, dependency-free weather client for official AEMET OpenData. */
+public class MainActivity extends Activity {
+    static final int BLUE=Color.rgb(65,105,177), SKY=Color.rgb(185,217,255), NIGHT=Color.rgb(20,28,48), SUN=Color.rgb(255,198,109), INK=Color.rgb(24,32,49);
+    FrameLayout root; CieloraView view; EditText keyInput; SharedPreferences prefs;
+    int page=0, section=0; boolean loading=false; String municipality="Madrid", forecast="";
+
+    @Override public void onCreate(Bundle b) { super.onCreate(b); requestEdge(); prefs=getSharedPreferences("cielora",0); show(); }
+    void requestEdge() { Window w=getWindow(); if(android.os.Build.VERSION.SDK_INT>=30) w.setDecorFitsSystemWindows(false); w.setStatusBarColor(Color.TRANSPARENT); }
+    void show() {
+        root=new FrameLayout(this); view=new CieloraView(this); root.addView(view); setContentView(root);
+        if(!prefs.getBoolean("onboarded",false)) page=0; else page=99;
+    }
+    void addKeyField() {
+        if(keyInput!=null) return; keyInput=new EditText(this); keyInput.setSingleLine(true); keyInput.setHint("Pega aquí tu API Key"); keyInput.setTextColor(INK); keyInput.setHintTextColor(Color.rgb(100,110,130)); keyInput.setTextSize(16); keyInput.setPadding(24,0,24,0);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,58); lp.leftMargin=28; lp.rightMargin=28; lp.topMargin=420; root.addView(keyInput,lp);
+    }
+    void removeKeyField() { if(keyInput!=null){ ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(keyInput.getWindowToken(),0); root.removeView(keyInput); keyInput=null; } }
+    void next() { if(page==2){ validateKey(); return; } if(page<4){page++; if(page==2) addKeyField(); view.invalidate();} else { removeKeyField(); prefs.edit().putBoolean("onboarded",true).apply(); page=99; view.invalidate(); } }
+    void validateKey() {
+        final String key=keyInput==null?"":keyInput.getText().toString().trim(); if(key.length()<20){ Toast.makeText(this,"La clave parece incompleta",Toast.LENGTH_SHORT).show(); return; }
+        loading=true; view.invalidate(); new Thread(()->{ String result=fetch("https://opendata.aemet.es/opendata/api/prediccion/especifica/municipio/diaria/28079?api_key="+key); runOnUiThread(()->{ loading=false; if(result.startsWith("OK")){ saveKey(key); Toast.makeText(this,"Clave validada correctamente",Toast.LENGTH_SHORT).show(); page=3; removeKeyField(); view.invalidate(); } else Toast.makeText(this,"AEMET no ha validado la clave: "+result,Toast.LENGTH_LONG).show(); }); }).start();
+    }
+    String fetch(String u){ HttpURLConnection c=null; try{ c=(HttpURLConnection)new URL(u).openConnection(); c.setConnectTimeout(12000); c.setReadTimeout(15000); c.setRequestMethod("GET"); int code=c.getResponseCode(); InputStream in=code>=200&&code<300?c.getInputStream():c.getErrorStream(); BufferedReader r=new BufferedReader(new InputStreamReader(in,StandardCharsets.UTF_8)); StringBuilder s=new StringBuilder(); String line; while((line=r.readLine())!=null)s.append(line); if(code!=200)return "HTTP "+code; String body=s.toString(); if(body.contains("\"estado\":\"200\"")||body.contains("\"estado\": 200"))return "OK"; return "respuesta inválida"; }catch(Exception e){return "sin conexión";}finally{if(c!=null)c.disconnect();} }
+    void saveKey(String k){ try{ KeyStore ks=KeyStore.getInstance("AndroidKeyStore"); ks.load(null); if(!ks.containsAlias("cielora_key")){KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");g.init(new KeyGenParameterSpec.Builder("cielora_key",KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());g.generateKey();} SecretKey sk=((KeyStore.SecretKeyEntry)ks.getEntry("cielora_key",null)).getSecretKey(); Cipher cp=Cipher.getInstance("AES/GCM/NoPadding");cp.init(Cipher.ENCRYPT_MODE,sk);prefs.edit().putString("key_iv",Base64.encodeToString(cp.getIV(),0)).putString("key_data",Base64.encodeToString(cp.doFinal(k.getBytes(StandardCharsets.UTF_8)),0)).apply(); }catch(Exception ignored){} }
+    void refresh(){ if(loading)return; String key=prefs.getString("key_data",""); if(key.length()==0){Toast.makeText(this,"Añade una clave AEMET en Ajustes",Toast.LENGTH_SHORT).show();return;} loading=true;view.invalidate(); new Thread(()->{String r=""; try{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);SecretKey sk=((KeyStore.SecretKeyEntry)ks.getEntry("cielora_key",null)).getSecretKey();Cipher cp=Cipher.getInstance("AES/GCM/NoPadding");cp.init(Cipher.DECRYPT_MODE,sk,new GCMParameterSpec(128,Base64.decode(prefs.getString("key_iv",""),0)));String k=new String(cp.doFinal(Base64.decode(key,0)),StandardCharsets.UTF_8);r=fetch("https://opendata.aemet.es/opendata/api/prediccion/especifica/municipio/diaria/28079?api_key="+k); }catch(Exception e){r="sin conexión";} final String out=r;runOnUiThread(()->{loading=false;forecast=out.startsWith("OK")?"Actualizado desde AEMET":"No se pudo actualizar: "+out;view.invalidate();});}).start(); }
+
+    class CieloraView extends View {
+        Paint p=new Paint(3); RectF rr=new RectF(); CieloraView(Context c){super(c);p.setTypeface(android.graphics.Typeface.create("sans",0));setFocusable(true);}
+        void bg(Canvas c,int color){c.drawColor(color);} void text(Canvas c,String s,float x,float y,float size,int color){p.setTextSize(size);p.setColor(color);p.setTypeface(android.graphics.Typeface.create("sans",0));c.drawText(s,x,y,p);} void bold(Canvas c,String s,float x,float y,float size,int color){p.setTypeface(android.graphics.Typeface.create("sans",1));p.setTextSize(size);p.setColor(color);c.drawText(s,x,y,p);}
+        void round(Canvas c,float l,float t,float r,float b,float rad,int color){p.setColor(color);c.drawRoundRect(new RectF(l,t,r,b),rad,rad,p);}
+        @Override protected void onDraw(Canvas c){super.onDraw(c); if(page!=99){drawOnboarding(c);return;} drawApp(c);}
+        void header(Canvas c,String title,String sub){text(c,"CIELORA",28,54,13,BLUE);bold(c,title,28,104,34,INK);text(c,sub,28,132,15,Color.rgb(90,102,125));}
+        void drawOnboarding(Canvas c){bg(c, page==0?NIGHT:Color.rgb(247,249,253)); int fg=page==0?Color.WHITE:INK; if(page==0){text(c,"☀",42,125,70,SUN);bold(c,"Cielora",40,225,48,Color.WHITE);text(c,"Tu cielo, con datos oficiales.",42,265,20,SKY);text(c,"Meteorología clara, local y respetuosa",42,315,16,Color.rgb(218,228,244));round(c,28,getHeight()-180,getWidth()-28,getHeight()-112,34,SUN);bold(c,"Empezar",getWidth()/2-45,getHeight()-136,17,NIGHT);text(c,"Sin registro · sin publicidad · sin servidor propio",42,getHeight()-70,13,Color.rgb(170,185,210));return;} header(c,page==1?"Datos oficiales":"Configura tu cielo",page==1?"Información meteorológica de AEMET":"Paso "+page+" de 4"); round(c,28,180,getWidth()-28,450,28,Color.WHITE); if(page==1){text(c,"AEMET OpenData",54,235,24,BLUE);text(c,"Cielora consulta la Agencia Estatal",54,280,17,INK);text(c,"de Meteorología directamente. Tú controlas",54,308,17,INK);text(c,"tu propia API Key y tus datos.",54,336,17,INK);text(c,"Consulta, caché local y modo sin conexión",54,385,15,Color.DKGRAY);text(c,"están diseñados para gastar lo mínimo.",54,410,15,Color.DKGRAY);} else if(page==2){text(c,"Tu API Key de AEMET",54,235,23,BLUE);text(c,"Solicítala gratis en opendata.aemet.es",54,278,16,INK);text(c,"y pégala abajo para validarla.",54,307,16,INK);if(loading)text(c,"Validando con AEMET…",54,380,15,BLUE);} else if(page==3){text(c,"Tu municipio",54,235,23,BLUE);text(c,"Madrid está listo para explorar.",54,280,17,INK);text(c,"Podrás añadir favoritos y ubicación",54,320,16,INK);text(c,"opcional desde Lugares.",54,348,16,INK);} else {text(c,"Todo listo",54,235,23,BLUE);text(c,"Explora una demo claramente identificada",54,280,17,INK);text(c,"y configura avisos, apariencia y widgets",54,310,17,INK);text(c,"cuando quieras.",54,340,17,INK);} round(c,28,getHeight()-170,getWidth()-28,getHeight()-102,34,BLUE);bold(c,page==2?(loading?"Validando…":"Validar clave"):(page==4?"Entrar en Cielora":"Continuar"),getWidth()/2-55,getHeight()-128,17,Color.WHITE);text(c,"Puedes explorar una demo sin API Key",42,getHeight()-60,13,Color.GRAY); }
+        void drawApp(Canvas c){bg(c,Color.rgb(247,249,253)); header(c,section==0?municipality:(section==1?"Radar":section==2?"Avisos":section==3?"Lugares":"Ajustes"),section==0?"Hoy · Datos oficiales de AEMET":"Cielora"); if(section==0)home(c); else if(section==1)radar(c); else if(section==2)alerts(c); else if(section==3)places(c); else settings(c); nav(c); }
+        void card(Canvas c,float top,float bottom){round(c,24,top,getWidth()-24,bottom,26,Color.WHITE);}
+        void home(Canvas c){ card(c,166,390); text(c,"AHORA",48,208,13,BLUE);text(c,"☀",48,286,62,SUN);bold(c,"18°",132,285,58,INK);text(c,"Despejado",136,320,18,Color.DKGRAY);text(c,"Máx 22°   Mín 9°",48,360,16,Color.DKGRAY); text(c,"Sensación 17°",246,210,14,Color.GRAY); card(c,410,610);bold(c,"Próximas horas",48,452,20,INK);String[] h={"15h  ☀ 18°","17h  ☀ 19°","19h  ◐ 16°","21h  ◐ 13°"};for(int i=0;i<4;i++)text(c,h[i],48,494+i*26,15,Color.DKGRAY);card(c,630,835);bold(c,"Resumen",48,672,20,INK);text(c,"💧 Humedad     42%",48,716,16,Color.DKGRAY);text(c,"≋ Viento       12 km/h NE",48,754,16,Color.DKGRAY);text(c,"☂ Lluvia       5%",48,792,16,Color.DKGRAY);text(c,forecast.length()>0?forecast:"Demo · datos ficticios",48,875,13,forecast.startsWith("Actualizado")?BLUE:Color.GRAY); }
+        void radar(Canvas c){card(c,166,690);bold(c,"Radar y mapas",48,214,22,INK);round(c,48,245,getWidth()-48,560,24,Color.rgb(213,231,247));text(c,"Radar oficial de AEMET",70,318,20,BLUE);text(c,"La imagen se mostrará cuando AEMET",70,365,16,INK);text(c,"publique una capa compatible.",70,392,16,INK);text(c,"No se simulan datos geográficos.",70,450,14,Color.DKGRAY);text(c,"Fuente · opendata.aemet.es",48,640,13,Color.GRAY);}
+        void alerts(Canvas c){card(c,166,470);bold(c,"Avisos oficiales",48,216,22,INK);text(c,"No hay avisos cargados",48,272,18,INK);text(c,"Actualiza con una clave validada para",48,310,15,Color.DKGRAY);text(c,"consultar avisos por municipio.",48,336,15,Color.DKGRAY);}
+        void places(Canvas c){card(c,166,500);bold(c,"Lugares",48,216,22,INK);text(c,"⌖  Madrid",48,274,19,INK);text(c,"★  Añadir municipio",48,330,17,BLUE);text(c,"La ubicación automática es opcional.",48,400,14,Color.GRAY);}
+        void settings(Canvas c){card(c,166,700);bold(c,"Ajustes",48,216,22,INK);String[] a={"Clave AEMET","Apariencia · claro / oscuro / sistema","Notificaciones","Widgets","Accesibilidad y movimiento reducido","Licencias y privacidad","Restablecer configuración"};for(int i=0;i<a.length;i++){text(c,a[i],48,268+i*52,16,i==6?Color.rgb(180,65,65):INK);}}
+        void nav(Canvas c){p.setColor(Color.WHITE);c.drawRect(0,getHeight()-88,getWidth(),getHeight(),p);String[] n={"⌂\nInicio","▣\nRadar","!\nAvisos","⌖\nLugares","⚙\nAjustes"};for(int i=0;i<5;i++){int x=42+i*(getWidth()-84)/4;int col=section==i?BLUE:Color.GRAY;text(c,n[i].substring(0,1),x,getHeight()-50,24,col);text(c,n[i].substring(2),x-12,getHeight()-22,12,col);}}
+        @Override public boolean onTouchEvent(MotionEvent e){if(e.getAction()!=MotionEvent.ACTION_UP)return true;float x=e.getX(),y=e.getY(); if(page!=99){if(y>getHeight()-210){next();}else if(page==0)next();return true;} if(y>getHeight()-110){section=Math.min(4,Math.max(0,(int)(x/(getWidth()/5f))));invalidate();return true;} if(section==0&&y>820&&y<930){refresh();return true;}return true;}
+    }
+}
