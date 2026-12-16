@@ -1,0 +1,16 @@
+{
+  "synthetic": true,
+  "municipality": "Valencia",
+  "forecast": [
+    {
+      "hour": "12:00",
+      "temperatureC": 22,
+      "rainProbability": 10
+    },
+    {
+      "hour": "15:00",
+      "temperatureC": 25,
+      "rainProbability": 20
+    }
+  ]
+}

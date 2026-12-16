@@ -22,5 +22,9 @@ jobs:
           mkdir -p build/classes build/dex
           javac --release 8 -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d build/classes $(find java -name '*.java')
           "$ANDROID_HOME/build-tools/36.0.0/d8" --release --min-api 26 --lib "$ANDROID_HOME/platforms/android-36/android.jar" --output build/dex $(find build/classes -name '*.class')
+      - name: Run parser tests
+        run: |
+          javac --release 8 -classpath build/classes -d build/classes tests/ForecastParserTest.java
+          java -cp build/classes com.koalasan.cielora.ForecastParserTest
       - name: Package smoke check
         run: test -s build/dex/classes.dex && sha256sum build/dex/classes.dex

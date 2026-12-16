@@ -2,7 +2,7 @@
 
 Aplicación meteorológica Android independiente, centrada en datos oficiales de AEMET y Material 3 Expressive.
 
-Estado: 0.1.0-alpha.5. No es una aplicación oficial de AEMET.
+Estado: 0.1.0-alpha.6. No es una aplicación oficial de AEMET.
 
 [Especificación visual](design/DESIGN.md)
 
